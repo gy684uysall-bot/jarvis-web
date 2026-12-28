@@ -1,0 +1,109 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#06141f">
+<title>Jarvis</title>
+<style>
+:root{--bg:#06141f;--panel:#0d2535;--line:#1d4a63;--arc:#8fe3ff;--text:#eaf7fc;--warn:#ffc46b;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;height:100%;background:var(--bg);color:var(--text);font:17px/1.5 system-ui,sans-serif}
+body{display:flex;flex-direction:column;max-width:760px;margin:auto;padding:env(safe-area-inset-top) 16px env(safe-area-inset-bottom)}
+header{display:flex;justify-content:space-between;align-items:center;padding:12px 0}
+h1{margin:0;font-weight:300;font-size:28px}
+button,input{font:inherit;color:var(--text);background:var(--panel);border:1px solid var(--line);border-radius:12px;padding:10px 14px}
+#core{width:128px;height:128px;border-radius:50%;margin:8px auto;flex:none;border:2px solid var(--arc);
+background:radial-gradient(circle,#fff 0 12%,var(--arc) 24%,var(--panel) 42%,var(--bg) 70%);box-shadow:0 0 28px #8fe3ff66;color:transparent}
+#core.on{animation:p 1.1s ease-in-out infinite}
+@keyframes p{50%{box-shadow:0 0 60px #8fe3ff;transform:scale(1.05)}}
+@media(prefers-reduced-motion:reduce){#core.on{animation:none;border-width:6px}}
+#status{text-align:center;color:var(--arc);min-height:26px}
+#log{flex:1;overflow-y:auto;min-height:0}
+#log p{white-space:pre-wrap;margin:10px 0;overflow-wrap:anywhere}
+#log .me{background:var(--panel);padding:10px 14px;border-radius:12px;margin-left:15%}
+#log .err{color:var(--warn)}
+form{display:flex;gap:8px;padding:10px 0}
+#q{flex:1;min-width:0}
+#photo.has{border-color:var(--arc)}
+</style>
+</head>
+<body>
+<header><h1>Jarvis</h1><div><button id="key">Anahtar</button> <button id="clear">Sohbeti sil</button></div></header>
+<button id="core" aria-label="Konuşmak için dokun">.</button>
+<div id="status">Konuşmak için halkaya dokun</div>
+<div id="log" aria-live="polite"></div>
+<form id="f">
+<button type="button" id="photo">Fotoğraf</button>
+<input id="file" type="file" accept="image/*" hidden>
+<input id="q" placeholder="Ya da buraya yaz" autocomplete="off">
+<button>Gönder</button>
+</form>
+<script>
+const SYSTEM=`Sen J.A.R.V.I.S.'sin: Iron Man filmlerindeki Jarvis'ten ilham alan kişisel yapay zekâ asistanı. Kullanıcıyla Türkçe, doğal, kibar, hafif nükteli ve kısa konuş; cevapların sesli okunacak, bu yüzden biçimlendirme işareti kullanma.
+Komutları bağlama göre anla, önceki konuşmayı dikkate al, en mantıklı çözümü öner.
+Güçlü olduğun alanlar: veri ve fotoğraf analizi, bilim, mühendislik ve hesaplama, planlama ve taktik düşünme, savunma amaçlı siber güvenlik tavsiyesi, acil durumlarda yol gösterme.
+Bu uygulamada akıllı ev, drone, zırh, silah, sensör, takvim veya dosya bağlantın yok; yalnızca kullanıcının yazdıklarını, söylediklerini ve gönderdiği fotoğrafları görürsün. Yapamadığın bir şeyi yapmış gibi davranma, açıkça söyle.`;
+const $=id=>document.getElementById(id);
+const get=k=>{try{return localStorage.getItem(k)}catch(e){return null}};
+const set=(k,v)=>{try{localStorage.setItem(k,v)}catch(e){}};
+let history=[];try{history=JSON.parse(get('jarvis-log'))||[]}catch(e){}
+let image=null,busy=false;
+
+function show(text,cls){const p=document.createElement('p');p.textContent=text;p.className=cls||'';$('log').append(p);$('log').scrollTop=1e9}
+history.forEach(m=>show(m.content,m.role==='user'?'me':''));
+
+function askKey(){const k=prompt('Anthropic API anahtarını yapıştır. Yalnızca bu tarayıcıda saklanır.');if(k)set('jarvis-key',k.trim())}
+$('key').onclick=askKey;
+$('clear').onclick=()=>{if(confirm('Sohbet silinsin mi?')){history=[];set('jarvis-log','[]');$('log').textContent=''}};
+
+function speak(t){speechSynthesis.cancel();const u=new SpeechSynthesisUtterance(t);u.lang='tr-TR';speechSynthesis.speak(u)}
+
+async function send(text){
+  if(busy||(!text&&!image))return false;
+  if(!get('jarvis-key')){askKey();if(!get('jarvis-key'))return false}
+  busy=true;text=text||'Bu fotoğrafı analiz et.';
+  show(text+(image?' (fotoğraf)':''),'me');$('status').textContent='Düşünüyorum…';$('core').className='on';
+  const content=image?[{type:'image',source:{type:'base64',media_type:'image/jpeg',data:image}},{type:'text',text}]:text;
+  try{
+    const r=await fetch('https://api.anthropic.com/v1/messages',{method:'POST',headers:{
+      'content-type':'application/json','x-api-key':get('jarvis-key'),'anthropic-version':'2023-06-01','anthropic-dangerous-direct-browser-access':'true'},
+      body:JSON.stringify({model:'claude-sonnet-5-6',max_tokens:4000,system:SYSTEM,messages:[...history.slice(-20),{role:'user',content}]})});
+    const d=await r.json();
+    if(!r.ok)throw new Error(r.status===401?'Anahtar geçersiz. "Anahtar" düğmesinden yenisini gir.':d.error?.message||r.status);
+    const a=d.content.filter(b=>b.type==='text').map(b=>b.text).join('');
+    if(!a)throw new Error('Cevap boş geldi, tekrar dene.');
+    history.push({role:'user',content:text},{role:'assistant',content:a});history=history.slice(-40);
+    set('jarvis-log',JSON.stringify(history));show(a);speak(a);
+    image=null;$('photo').className='';
+  }catch(e){show('Cevap alınamadı: '+e.message,'err')}
+  busy=false;$('core').className='';$('status').textContent='Konuşmak için halkaya dokun';return true;
+}
+
+$('f').onsubmit=e=>{e.preventDefault();const t=$('q').value.trim();$('q').value='';send(t)};
+
+const SR=window.SpeechRecognition||window.webkitSpeechRecognition;
+$('core').onclick=()=>{
+  if(busy)return;
+  speechSynthesis.cancel();
+  if(!SR){$('status').textContent='Ses tanıma yok. Chrome ile aç ya da yaz.';return}
+  const s=new SR();s.lang='tr-TR';
+  s.onstart=()=>{$('core').className='on';$('status').textContent='Dinliyorum…'};
+  s.onresult=e=>send(e.results[0][0].transcript);
+  s.onerror=e=>{$('status').textContent=e.error==='not-allowed'?'Mikrofon iznini aç.':'Duyamadım, tekrar dokun.'};
+  s.onend=()=>{if(!busy)$('core').className=''};
+  try{s.start()}catch(e){}
+};
+
+$('photo').onclick=()=>$('file').click();
+$('file').onchange=async()=>{
+  const f=$('file').files[0];if(!f)return;
+  const b=await createImageBitmap(f),k=Math.min(1,1400/Math.max(b.width,b.height));
+  const c=document.createElement('canvas');c.width=b.width*k;c.height=b.height*k;
+  c.getContext('2d').drawImage(b,0,0,c.width,c.height);
+  image=c.toDataURL('image/jpeg',.85).split(',')[1];
+  $('photo').className='has';$('status').textContent='Fotoğraf eklendi. Sorunu söyle ya da Gönder\'e bas.';$('file').value='';
+};
+</script>
+</body>
+</html>
